@@ -6,7 +6,7 @@ import type { MessageContent } from "../utils/content";
  * Supports both text-only (content: string) and multimodal (content: array) formats
  */
 export interface ChatMessage {
-  role: "system" | "user" | "assistant";
+  role: "system" | "user" | "assistant" | "tool" | "function" | "developer";
   content: MessageContent;
 }
 
@@ -54,6 +54,25 @@ export type LLMResult =
   | {
       isStreaming: false;
       response: ChatCompletionResponse;
+      model: string;
+      provider: "upstream" | "local";
+    };
+
+/**
+ * Result for OpenAI Responses API calls.
+ * We keep the response type as `unknown` because the Responses payload is more complex
+ * and evolves over time.
+ */
+export type ResponsesResult =
+  | {
+      isStreaming: true;
+      response: ReadableStream<Uint8Array>;
+      model: string;
+      provider: "upstream" | "local";
+    }
+  | {
+      isStreaming: false;
+      response: unknown;
       model: string;
       provider: "upstream" | "local";
     };
@@ -151,6 +170,73 @@ export class LLMClient {
     }
 
     const data = (await response.json()) as ChatCompletionResponse;
+    return {
+      response: data,
+      isStreaming: false,
+      model,
+      provider: this.providerName,
+    };
+  }
+
+  /**
+   * Sends an OpenAI Responses API request.
+   * Only supported for OpenAI-compatible upstream providers.
+   */
+  async responses(request: Record<string, unknown>, authHeader?: string): Promise<ResponsesResult> {
+    const model = typeof request.model === 'string' ? (request.model as string) : this.defaultModel;
+    const isStreaming = (request.stream as boolean | undefined) ?? false;
+
+    if (!model) {
+      throw new Error('Model is required in request');
+    }
+
+    if (this.providerType !== 'openai') {
+      throw new Error('Responses API is only supported for OpenAI providers');
+    }
+
+    const endpoint = `${this.baseUrl}/responses`;
+
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+
+    if (authHeader) {
+      headers.Authorization = authHeader;
+    } else if (this.apiKey) {
+      headers.Authorization = `Bearer ${this.apiKey}`;
+    }
+
+    const body: Record<string, unknown> = {
+      ...request,
+      model,
+      stream: isStreaming,
+    };
+
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(120_000),
+    });
+
+    if (!response.ok) {
+      const errorText = await response.text();
+      throw new Error(`LLM API error: ${response.status} ${response.statusText} - ${errorText}`);
+    }
+
+    if (isStreaming) {
+      if (!response.body) {
+        throw new Error('No response body for streaming request');
+      }
+      return {
+        response: response.body,
+        isStreaming: true,
+        model,
+        provider: this.providerName,
+      };
+    }
+
+    const data = (await response.json()) as unknown;
     return {
       response: data,
       isStreaming: false,

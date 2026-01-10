@@ -7,6 +7,8 @@
 # Or via docker-compose:
 #   LANGUAGES=en,de docker-compose build presidio-analyzer
 
+# syntax=docker/dockerfile:1.6
+
 ARG LANGUAGES="en"
 
 # =============================================================================
@@ -17,7 +19,8 @@ FROM python:3.11-slim AS generator
 WORKDIR /build
 
 # Install PyYAML for config generation
-RUN pip install --no-cache-dir pyyaml
+RUN --mount=type=cache,target=/root/.cache/pip \
+    pip install pyyaml
 
 # Copy registry and generator script
 COPY languages.yaml /build/
@@ -42,7 +45,10 @@ COPY --from=generator /output/analyzer-config.yaml /usr/bin/presidio_analyzer/co
 
 # Copy and run model installation script
 COPY --from=generator /output/install-models.sh /tmp/
-RUN chmod +x /tmp/install-models.sh && /tmp/install-models.sh && rm /tmp/install-models.sh
+RUN --mount=type=cache,target=/root/.cache/pip \
+    --mount=type=cache,target=/var/cache/apt \
+    --mount=type=cache,target=/var/lib/apt/lists \
+    chmod +x /tmp/install-models.sh && /tmp/install-models.sh && rm /tmp/install-models.sh
 
 # Use --preload to load models once in master process (shared via copy-on-write)
 # Timeout 300s for initial model loading, workers start fast after preload

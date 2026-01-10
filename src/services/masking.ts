@@ -131,8 +131,9 @@ export function maskMessages(
       
       // Mask only text parts with proper offset tracking
       const maskedContent = msg.content.map((part) => {
-        if (part.type === "text" && typeof part.text === "string") {
-          const partLength = part.text.length;
+        const text = (part as ContentPart)?.text;
+        if (typeof text === "string") {
+          const partLength = text.length;
           
           // Find entities that apply to this specific part
           const partEntities = entities
@@ -144,7 +145,7 @@ export function maskMessages(
             }));
           
           if (partEntities.length > 0) {
-            const { masked: maskedText } = mask(part.text, partEntities, context);
+            const { masked: maskedText } = mask(text, partEntities, context);
             partOffset += partLength + 1; // +1 for \n separator
             return { ...part, text: maskedText };
           }

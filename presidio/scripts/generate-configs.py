@@ -148,7 +148,9 @@ def generate_install_script(languages: list[str], registry: dict) -> str:
         model = registry["languages"][lang]["model"]
         url = f"https://github.com/explosion/spacy-models/releases/download/{model}-{version}/{model}-{version}-py3-none-any.whl"
         lines.append(f'echo "Installing {model} for {lang}..."')
-        lines.append(f"pip install --no-cache-dir {url}")
+        # Intentionally avoid --no-cache-dir so Docker BuildKit cache mounts can
+        # persist downloads across builds without baking caches into the image.
+        lines.append(f"pip install --no-deps {url}")
         lines.append("")
 
     lines.append('echo "All models installed successfully"')

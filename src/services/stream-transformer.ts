@@ -138,3 +138,107 @@ export function createUnmaskingStream(
     },
   });
 }
+
+/**
+ * Creates a transform stream for OpenAI Responses API SSE streams.
+ *
+ * Responses streaming event schemas vary (and may evolve), but commonly contain
+ * incremental text in fields like `delta`, `text`, or nested under `output_text`.
+ * This transformer is intentionally tolerant: it parses each `data:` JSON payload
+ * and applies unmasking/unredaction to likely text fields.
+ */
+export function createUnmaskingResponsesStream(
+  source: ReadableStream<Uint8Array>,
+  piiContext: MaskingContext | undefined,
+  config: MaskingConfig,
+  secretsContext?: RedactionContext,
+): ReadableStream<Uint8Array> {
+  const decoder = new TextDecoder();
+  const encoder = new TextEncoder();
+  let piiBuffer = '';
+  let secretsBuffer = '';
+
+  const processText = (text: string) => {
+    let processed = text;
+
+    if (piiContext) {
+      const { output, remainingBuffer } = unmaskStreamChunk(piiBuffer, processed, piiContext, config);
+      piiBuffer = remainingBuffer;
+      processed = output;
+    }
+
+    if (secretsContext && processed) {
+      const { output, remainingBuffer } = unredactStreamChunk(secretsBuffer, processed, secretsContext);
+      secretsBuffer = remainingBuffer;
+      processed = output;
+    }
+
+    return processed;
+  };
+
+  return new ReadableStream({
+    async start(controller) {
+      const reader = source.getReader();
+
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) {
+            // Best-effort flush: emit any remaining buffered text as a final data event.
+            const flushedPII = piiContext ? flushStreamBuffer(piiBuffer, piiContext, config) : piiBuffer;
+            const flushedSecrets = secretsContext ? flushRedactionBuffer(secretsBuffer, secretsContext) : secretsBuffer;
+            const flushed = `${flushedPII}${flushedSecrets}`;
+            if (flushed) {
+              const finalEvent = { type: 'pasteguard.flush', delta: flushed };
+              controller.enqueue(encoder.encode(`data: ${JSON.stringify(finalEvent)}\n\n`));
+            }
+            controller.close();
+            break;
+          }
+
+          const chunk = decoder.decode(value, { stream: true });
+          const lines = chunk.split('\n');
+
+          for (const line of lines) {
+            if (line.startsWith('data: ')) {
+              const data = line.slice(6);
+
+              if (data === '[DONE]') {
+                controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+                continue;
+              }
+
+              try {
+                const parsed = JSON.parse(data) as any;
+
+                // Common streaming shapes
+                if (typeof parsed?.delta === 'string') {
+                  parsed.delta = processText(parsed.delta);
+                } else if (typeof parsed?.text === 'string') {
+                  parsed.text = processText(parsed.text);
+                } else if (typeof parsed?.output_text === 'string') {
+                  parsed.output_text = processText(parsed.output_text);
+                } else if (Array.isArray(parsed?.output_text)) {
+                  parsed.output_text = parsed.output_text.map((x: any) =>
+                    typeof x === 'string' ? processText(x) : x,
+                  );
+                }
+
+                controller.enqueue(encoder.encode(`data: ${JSON.stringify(parsed)}\n\n`));
+              } catch {
+                // Pass through unparseable data
+                controller.enqueue(encoder.encode(`${line}\n`));
+              }
+            } else if (line.trim()) {
+              controller.enqueue(encoder.encode(`${line}\n`));
+            }
+          }
+        }
+      } catch (error) {
+        controller.error(error);
+      } finally {
+        reader.releaseLock();
+      }
+    },
+  });
+}

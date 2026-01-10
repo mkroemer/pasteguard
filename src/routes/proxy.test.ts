@@ -41,6 +41,27 @@ describe("POST /openai/v1/chat/completions", () => {
 
     expect(res.status).toBe(400);
   });
+
+  test("accepts object-shaped content and instructions fields", async () => {
+    const res = await app.request("/openai/v1/chat/completions", {
+      method: "POST",
+      body: JSON.stringify({
+        model: "gpt-4",
+        instructions: "You are a translator. Only output the translated text.",
+        messages: [
+          {
+            role: "user",
+            content: { type: "text", text: "Translate: Hello world" },
+          },
+        ],
+      }),
+      headers: { "Content-Type": "application/json" },
+    });
+
+    // We mainly assert the request is not rejected by PasteGuard validation (400).
+    // Upstream may still fail due to missing auth in tests.
+    expect(res.status).not.toBe(400);
+  });
 });
 
 describe("GET /openai/v1/models", () => {
@@ -48,6 +69,25 @@ describe("GET /openai/v1/models", () => {
     const res = await app.request("/openai/v1/models");
     // Without auth, upstream returns 401
     expect([200, 401, 500, 502]).toContain(res.status);
+  });
+});
+
+describe("POST /openai/v1/responses", () => {
+  test("accepts minimal responses request", async () => {
+    const res = await app.request("/openai/v1/responses", {
+      method: "POST",
+      body: JSON.stringify({
+        model: "gpt-4",
+        input: "Hello",
+        instructions: "Reply with 'OK'",
+      }),
+      headers: { "Content-Type": "application/json" },
+    });
+
+    // With no auth in tests, upstream will usually fail (401/502),
+    // but PasteGuard should not reject the request body as 400.
+    expect(res.status).not.toBe(400);
+    expect(res.status).not.toBe(404);
   });
 });
 

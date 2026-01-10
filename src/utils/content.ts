@@ -21,7 +21,13 @@ export interface ContentPart {
 /**
  * Message content can be a string (text-only) or array (multimodal)
  */
-export type MessageContent = string | ContentPart[] | null | undefined;
+export type MessageContent =
+  | string
+  | ContentPart[]
+  | ContentPart
+  | Record<string, unknown>
+  | null
+  | undefined;
 
 /**
  * Safely extracts text content from a message
@@ -59,9 +65,22 @@ export function extractTextContent(content: MessageContent): string {
   // Handle array content (multimodal messages)
   if (Array.isArray(content)) {
     return content
-      .filter((part) => part.type === "text" && typeof part.text === "string")
+      .filter((part) => typeof part?.text === "string")
       .map((part) => part.text!)
       .join("\n");
+  }
+
+  // Handle object content (some clients send a single content-part object)
+  if (typeof content === "object") {
+    const maybePart = content as Record<string, unknown>;
+    const text = maybePart.text;
+    if (typeof text === "string") {
+      return text;
+    }
+    const nestedContent = maybePart.content;
+    if (typeof nestedContent === "string") {
+      return nestedContent;
+    }
   }
 
   // Unexpected type - return empty string
